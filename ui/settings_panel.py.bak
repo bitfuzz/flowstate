@@ -1,0 +1,192 @@
+"""Settings panel — configuration UI.
+
+Provides controls for:
+  - Ollama model / host
+  - Intervention thresholds
+  - Monitoring toggles
+  - About section
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+from PySide6.QtCore import Qt
+from PySide6.QtWidgets import (
+    QComboBox,
+    QFormLayout,
+    QHBoxLayout,
+    QLabel,
+    QLineEdit,
+    QSlider,
+    QSpinBox,
+    QVBoxLayout,
+    QWidget,
+)
+
+from .styles.aurora import TEXT_DIM, TEXT_PRIMARY, TEXT_SECONDARY
+from .components.animated_button import CyanPillButton, GhostButton
+from .components.glass_card import GlassCard
+
+
+_CONFIG_PATH = Path(__file__).resolve().parent.parent / "config.json"
+
+
+class SettingsPanel(QWidget):
+    """Settings / preferences screen."""
+
+    def __init__(self, config: dict, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._config = config
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(24, 24, 24, 24)
+        layout.setSpacing(20)
+
+        header = QLabel("Settings")
+        header.setObjectName("headerLabel")
+        layout.addWidget(header)
+
+        # ---- Ollama section ----
+        ollama_card = GlassCard(self)
+        ollama_title = QLabel("Ollama / Model")
+        ollama_title.setStyleSheet(f"font-size: 14px; font-weight: 600; color: {TEXT_PRIMARY};")
+        ollama_card.add_widget(ollama_title)
+
+        form1 = QFormLayout()
+        form1.setSpacing(10)
+        form1.setLabelAlignment(Qt.AlignmentFlag.AlignRight)
+
+        ollama_cfg = config.get("ollama", {})
+
+        self._host_input = QLineEdit(ollama_cfg.get("host", "http://localhost:11434"))
+        self._host_input.setObjectName("intentInput")
+        form1.addRow(self._make_label("Host"), self._host_input)
+
+        self._model_input = QLineEdit(ollama_cfg.get("model", "qwen3:0.6b"))
+        self._model_input.setObjectName("intentInput")
+        form1.addRow(self._make_label("Model"), self._model_input)
+
+        ollama_card.inner_layout.addLayout(form1)
+        layout.addWidget(ollama_card)
+
+        # ---- Intervention thresholds ----
+        interv_card = GlassCard(self)
+        interv_title = QLabel("Intervention Thresholds")
+        interv_title.setStyleSheet(f"font-size: 14px; font-weight: 600; color: {TEXT_PRIMARY};")
+        interv_card.add_widget(interv_title)
+
+        form2 = QFormLayout()
+        form2.setSpacing(10)
+        form2.setLabelAlignment(Qt.AlignmentFlag.AlignRight)
+        interv_cfg = config.get("intervention", {})
+
+        self._gentle_spin = self._make_spin(
+            interv_cfg.get("gentle_threshold_seconds", 30), 5, 300, " sec"
+        )
+        form2.addRow(self._make_label("Gentle after"), self._gentle_spin)
+
+        self._firm_spin = self._make_spin(
+            interv_cfg.get("firm_threshold_minutes", 5), 1, 30, " min"
+        )
+        form2.addRow(self._make_label("Firm after"), self._firm_spin)
+
+        self._strong_spin = self._make_spin(
+            interv_cfg.get("strong_threshold_minutes", 10), 2, 60, " min"
+        )
+        form2.addRow(self._make_label("Strong after"), self._strong_spin)
+
+        self._interval_spin = self._make_spin(
+            interv_cfg.get("min_nudge_interval_minutes", 3), 1, 15, " min"
+        )
+        form2.addRow(self._make_label("Min interval"), self._interval_spin)
+
+        interv_card.inner_layout.addLayout(form2)
+        layout.addWidget(interv_card)
+
+        # ---- Save button ----
+        btn_row = QHBoxLayout()
+        btn_row.addStretch()
+        save_btn = CyanPillButton("Save settings")
+        save_btn.setFixedWidth(140)
+        save_btn.clicked.connect(self._save)
+        btn_row.addWidget(save_btn)
+
+        reset_btn = GhostButton("Reset defaults")
+        reset_btn.setFixedWidth(130)
+        reset_btn.clicked.connect(self._reset_defaults)
+        btn_row.addWidget(reset_btn)
+        btn_row.addStretch()
+        layout.addLayout(btn_row)
+
+        # ---- About ----
+        about_card = GlassCard(self)
+        about_lbl = QLabel(
+            "FocusFlow v0.2  ·  Aurora UI\n"
+            "Local-first focus assistant powered by Ollama.\n"
+            "No data leaves your machine."
+        )
+        about_lbl.setObjectName("subLabel")
+        about_lbl.setWordWrap(True)
+        about_card.add_widget(about_lbl)
+        layout.addWidget(about_card)
+
+        layout.addStretch()
+
+    # ------------------------------------------------------------------
+    # Helpers
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def _make_label(text: str) -> QLabel:
+        lbl = QLabel(text)
+        lbl.setStyleSheet(f"color: {TEXT_SECONDARY}; font-size: 13px;")
+        return lbl
+
+    @staticmethod
+    def _make_spin(value: int, lo: int, hi: int, suffix: str) -> QSpinBox:
+        spin = QSpinBox()
+        spin.setRange(lo, hi)
+        spin.setValue(value)
+        spin.setSuffix(suffix)
+        spin.setStyleSheet(
+            "QSpinBox { background: rgba(255,255,255,0.04); "
+            "border: 1px solid rgba(255,255,255,0.08); border-radius: 8px; "
+            "padding: 4px 8px; color: #F8FAFC; font-size: 13px; }"
+        )
+        return spin
+
+    # ------------------------------------------------------------------
+    # Save / reset
+    # ------------------------------------------------------------------
+
+    def _save(self) -> None:
+        self._config["ollama"] = {
+            "host": self._host_input.text().strip(),
+            "model": self._model_input.text().strip(),
+            "timeout_seconds": self._config.get("ollama", {}).get("timeout_seconds", 10),
+        }
+        self._config["intervention"] = {
+            "gentle_threshold_seconds": self._gentle_spin.value(),
+            "firm_threshold_minutes": self._firm_spin.value(),
+            "strong_threshold_minutes": self._strong_spin.value(),
+            "min_nudge_interval_minutes": self._interval_spin.value(),
+        }
+        try:
+            with open(_CONFIG_PATH, "w", encoding="utf-8") as f:
+                json.dump(self._config, f, indent=2)
+        except Exception as exc:
+            print(f"Failed to save config: {exc}")
+
+        from .components.toast import Toast
+        toast = Toast("Settings saved", self.window())
+        toast.show_at(self.window())
+
+    def _reset_defaults(self) -> None:
+        self._host_input.setText("http://localhost:11434")
+        self._model_input.setText("qwen3:0.6b")
+        self._gentle_spin.setValue(30)
+        self._firm_spin.setValue(5)
+        self._strong_spin.setValue(10)
+        self._interval_spin.setValue(3)

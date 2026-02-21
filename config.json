@@ -1,0 +1,17 @@
+{
+  "ollama": {
+    "host": "http://localhost:11434",
+    "model": "qwen3:0.6b",
+    "timeout_seconds": 10
+  },
+  "intervention": {
+    "gentle_threshold_seconds": 5,
+    "firm_threshold_minutes": 1,
+    "strong_threshold_minutes": 2,
+    "min_nudge_interval_minutes": 3
+  },
+  "monitoring": {
+    "browser_extension_required": false,
+    "idle_threshold_minutes": 5
+  }
+}

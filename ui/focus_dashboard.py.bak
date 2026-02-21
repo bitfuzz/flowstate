@@ -1,0 +1,319 @@
+"""Focus Mode dashboard — the main "home" screen.
+
+Shows:
+  - Current intent card with progress ring
+  - Quick intent input
+  - Recent activity feed (last ~10 classifications)
+  - Session alignment percentage
+"""
+
+from __future__ import annotations
+
+import time
+
+from PySide6.QtCore import Qt, QTimer
+from PySide6.QtGui import QColor, QFont, QPainter, QPen
+from PySide6.QtWidgets import (
+    QFrame,
+    QHBoxLayout,
+    QLabel,
+    QLineEdit,
+    QScrollArea,
+    QVBoxLayout,
+    QWidget,
+)
+
+from .styles.aurora import (
+    CATEGORY_COLORS,
+    CYAN,
+    FONT_FAMILY,
+    PURPLE_2,
+    SURFACE,
+    TEXT_DIM,
+    TEXT_PRIMARY,
+    TEXT_SECONDARY,
+)
+from .components.animated_button import CyanPillButton, GhostButton
+from .components.category_pill import CategoryPill
+from .components.glass_card import GlassCard
+
+
+class _ProgressRing(QWidget):
+    """Circular progress indicator showing elapsed / target time."""
+
+    SIZE = 80
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setFixedSize(self.SIZE, self.SIZE)
+        self._progress = 0.0  # 0..1
+        self._label = ""
+
+    def set_progress(self, value: float, label: str = "") -> None:
+        self._progress = max(0.0, min(1.0, value))
+        self._label = label
+        self.update()
+
+    def paintEvent(self, event: object) -> None:  # noqa: N802
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+
+        size = self.SIZE
+        cx, cy = size / 2, size / 2
+        radius = (size - 10) / 2
+
+        # Background ring
+        pen_bg = QPen(QColor(SURFACE))
+        pen_bg.setWidthF(4)
+        pen_bg.setCapStyle(Qt.PenCapStyle.RoundCap)
+        p.setPen(pen_bg)
+        p.drawEllipse(int(cx - radius), int(cy - radius), int(radius * 2), int(radius * 2))
+
+        # Progress arc
+        pen_fg = QPen(QColor(CYAN))
+        pen_fg.setWidthF(4)
+        pen_fg.setCapStyle(Qt.PenCapStyle.RoundCap)
+        p.setPen(pen_fg)
+        span = int(-self._progress * 360 * 16)  # negative = clockwise
+        p.drawArc(
+            int(cx - radius), int(cy - radius),
+            int(radius * 2), int(radius * 2),
+            90 * 16,  # start at 12 o'clock
+            span,
+        )
+
+        # Centre label
+        p.setPen(QColor(TEXT_PRIMARY))
+        p.setFont(QFont(FONT_FAMILY, 13, QFont.Weight.Bold))
+        p.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter, self._label)
+        p.end()
+
+
+class _ActivityRow(QFrame):
+    """A single row in the activity feed."""
+
+    def __init__(
+        self,
+        timestamp: float,
+        app_name: str,
+        category: str,
+        score: float,
+        reasoning: str,
+        parent: QWidget | None = None,
+    ) -> None:
+        super().__init__(parent)
+        self.setStyleSheet(
+            "QFrame { background: transparent; border-bottom: 1px solid rgba(255,255,255,0.04); }"
+        )
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(8, 6, 8, 6)
+        layout.setSpacing(10)
+
+        # Time
+        ts_str = time.strftime("%H:%M:%S", time.localtime(timestamp))
+        ts_lbl = QLabel(ts_str)
+        ts_lbl.setStyleSheet(f"color: {TEXT_DIM}; font-size: 11px; border: none;")
+        ts_lbl.setFixedWidth(55)
+        layout.addWidget(ts_lbl)
+
+        # App name
+        app_lbl = QLabel(app_name.replace(".exe", ""))
+        app_lbl.setStyleSheet(f"color: {TEXT_PRIMARY}; font-size: 12px; border: none;")
+        app_lbl.setFixedWidth(100)
+        layout.addWidget(app_lbl)
+
+        # Category pill
+        pill = CategoryPill(category)
+        pill.setFixedWidth(75)
+        layout.addWidget(pill)
+
+        # Score
+        score_lbl = QLabel(f"{score:.0%}")
+        score_lbl.setStyleSheet(f"color: {TEXT_SECONDARY}; font-size: 12px; border: none;")
+        score_lbl.setFixedWidth(40)
+        layout.addWidget(score_lbl)
+
+        # Reasoning (truncated)
+        reason_lbl = QLabel(reasoning[:60])
+        reason_lbl.setStyleSheet(f"color: {TEXT_DIM}; font-size: 11px; border: none;")
+        layout.addWidget(reason_lbl, 1)
+
+
+class FocusDashboard(QWidget):
+    """Main dashboard / home screen."""
+
+    def __init__(self, backend: object, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._backend = backend
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(24, 24, 24, 24)
+        layout.setSpacing(20)
+
+        # ---- Header ----
+        header = QLabel("Focus Mode")
+        header.setObjectName("headerLabel")
+        layout.addWidget(header)
+
+        # ---- Intent card ----
+        intent_row = QHBoxLayout()
+        intent_row.setSpacing(20)
+
+        self._progress_ring = _ProgressRing()
+        intent_row.addWidget(self._progress_ring)
+
+        intent_info = QVBoxLayout()
+        intent_info.setSpacing(4)
+
+        self._intent_label = QLabel("No active intent")
+        self._intent_label.setStyleSheet(
+            f"font-size: 18px; font-weight: 600; color: {TEXT_PRIMARY};"
+        )
+        self._intent_label.setWordWrap(True)
+        intent_info.addWidget(self._intent_label)
+
+        self._intent_meta = QLabel("")
+        self._intent_meta.setObjectName("subLabel")
+        intent_info.addWidget(self._intent_meta)
+
+        intent_row.addLayout(intent_info, 1)
+        intent_card = GlassCard(self)
+        inner = QHBoxLayout()
+        inner.addLayout(intent_row)
+        # Replace default VBoxLayout with HBox for the intent card
+        while intent_card.inner_layout.count():
+            intent_card.inner_layout.takeAt(0)
+        intent_card.inner_layout.addLayout(inner)
+        layout.addWidget(intent_card)
+
+        # ---- Quick intent input ----
+        input_card = GlassCard(self, padding=12)
+        input_row = QHBoxLayout()
+        input_row.setSpacing(10)
+        self._intent_input = QLineEdit()
+        self._intent_input.setObjectName("intentInput")
+        self._intent_input.setPlaceholderText("What do you want to focus on? e.g. \"Learn Rust for 50 minutes\"")
+        self._intent_input.returnPressed.connect(self._on_submit_intent)
+        input_row.addWidget(self._intent_input, 1)
+
+        self._start_btn = CyanPillButton("Start")
+        self._start_btn.setFixedWidth(80)
+        self._start_btn.clicked.connect(self._on_submit_intent)
+        input_row.addWidget(self._start_btn)
+
+        self._stop_btn = GhostButton("Stop")
+        self._stop_btn.setFixedWidth(60)
+        self._stop_btn.clicked.connect(self._on_stop_intent)
+        self._stop_btn.hide()  # hidden until an intent is active
+        input_row.addWidget(self._stop_btn)
+
+        input_card.inner_layout.addLayout(input_row)
+        layout.addWidget(input_card)
+
+        # ---- Activity feed ----
+        feed_label = QLabel("Recent Activity")
+        feed_label.setStyleSheet(f"font-size: 14px; font-weight: 600; color: {TEXT_SECONDARY};")
+        layout.addWidget(feed_label)
+
+        feed_card = GlassCard(self, padding=4)
+        self._feed_container = QVBoxLayout()
+        self._feed_container.setSpacing(0)
+        self._feed_container.setContentsMargins(0, 0, 0, 0)
+        feed_card.inner_layout.addLayout(self._feed_container)
+
+        self._no_activity_label = QLabel("  Waiting for activity…")
+        self._no_activity_label.setObjectName("dimLabel")
+        self._feed_container.addWidget(self._no_activity_label)
+        self._feed_container.addStretch()
+
+        layout.addWidget(feed_card, 1)
+
+        # Refresh timer
+        self._refresh_timer = QTimer(self)
+        self._refresh_timer.timeout.connect(self._refresh_intent)
+        self._refresh_timer.start(2000)
+
+        self._activity_rows: list[_ActivityRow] = []
+
+    # ------------------------------------------------------------------
+    # Intent interaction
+    # ------------------------------------------------------------------
+
+    def _on_submit_intent(self) -> None:
+        text = self._intent_input.text().strip()
+        if not text:
+            return
+        from focusflow.backend.main import FocusFlowApp
+        backend: FocusFlowApp = self._backend  # type: ignore[assignment]
+        backend._start_intent(text)
+        self._intent_input.clear()
+        self._refresh_intent()
+
+    def _on_stop_intent(self) -> None:
+        from focusflow.backend.main import FocusFlowApp
+        backend: FocusFlowApp = self._backend  # type: ignore[assignment]
+        backend._complete_active()
+        self._refresh_intent()
+
+    # ------------------------------------------------------------------
+    # Refresh
+    # ------------------------------------------------------------------
+
+    def _refresh_intent(self) -> None:
+        from focusflow.backend.main import FocusFlowApp
+        backend: FocusFlowApp = self._backend  # type: ignore[assignment]
+        intent = backend.intent_engine.get_active()
+        if intent is None:
+            self._intent_label.setText("No active intent")
+            self._intent_meta.setText("Type below to set your focus")
+            self._progress_ring.set_progress(0, "—")
+            # Show start, hide stop
+            self._start_btn.show()
+            self._intent_input.show()
+            self._stop_btn.hide()
+        else:
+            self._intent_label.setText(f'"{intent.description}"')
+            elapsed = (time.time() - intent.created_at) / 60
+            remaining = max(0, intent.duration_minutes - elapsed)
+            self._intent_meta.setText(
+                f"{intent.intent_type.value}  ·  {elapsed:.0f}m / {intent.duration_minutes}m  ·  "
+                f"{remaining:.0f}m remaining"
+            )
+            progress = min(elapsed / intent.duration_minutes, 1.0) if intent.duration_minutes > 0 else 0
+            self._progress_ring.set_progress(progress, f"{elapsed:.0f}m")
+            # Hide start + input, show stop
+            self._start_btn.hide()
+            self._intent_input.hide()
+            self._stop_btn.show()
+
+    def on_new_activity(self, event: object, classification: object, intent: object) -> None:
+        """Slot for activity_classified signal — add row to feed."""
+        from focusflow.backend.models import ClassificationResult, WindowEvent
+        ev: WindowEvent = event  # type: ignore[assignment]
+        cl: ClassificationResult = classification  # type: ignore[assignment]
+
+        # Hide placeholder
+        self._no_activity_label.hide()
+
+        # Add row at the top
+        row = _ActivityRow(
+            timestamp=ev.timestamp,
+            app_name=ev.app_name,
+            category=cl.category,
+            score=cl.alignment_score,
+            reasoning=cl.reasoning,
+        )
+        self._activity_rows.insert(0, row)
+        self._feed_container.insertWidget(0, row)
+
+        # Limit to 15 rows
+        while len(self._activity_rows) > 15:
+            old = self._activity_rows.pop()
+            old.setParent(None)
+            old.deleteLater()
+
+        self._refresh_intent()
+
+    def on_session_changed(self, intent: object) -> None:
+        """Slot for session_changed signal."""
+        self._refresh_intent()
